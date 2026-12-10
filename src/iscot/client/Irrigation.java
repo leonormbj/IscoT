@@ -1,7 +1,9 @@
 package iscot.client;
 
 import java.awt.BorderLayout;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.net.Socket;
 import java.time.LocalTime;
@@ -35,7 +37,7 @@ public class Irrigation {
         painel.add(new JScrollPane(historico), BorderLayout.SOUTH);
 
         janela.setContentPane(painel);
-        janela.setLocation(600, 400);
+        janela.setLocationByPlatform(true);
         janela.pack();
         janela.setVisible(true);
     }
@@ -57,42 +59,63 @@ public class Irrigation {
         SwingUtilities.invokeLater(() -> historico.append(acao + " - " + hora + "\n"));
     }
 
-    public static void main(String[] args) throws InterruptedException {
-        if (args.length != 3) {
-            System.err.println("Invalid arguments!");
-        } else {
-    int porto;
-            Areas area = Areas.valueOf(args[2]);
+    public static void main(String[] args) {
+        if (args.length != 4) {
+            System.err.println("Uso: <host> <porto> <area> <tipo>");
+            return;
+        }
 
-            try{
-                porto = Integer.parseInt(args[1]);
-            }catch(NumberFormatException e){
-                System.err.println("o porto tem de ser um numero");
-            }
+        int porto;
+        Areas area = Areas.valueOf(args[2]);
+        Type tipo;
 
-            try{
+        try {
+            porto = Integer.parseInt(args[1]);
+        } catch (NumberFormatException e) {
+            System.err.println("O porto tem de ser um numero.");
+            return;
+        }
+
+        try {
+            tipo = Type.valueOf(args[3]);
+        } catch (IllegalArgumentException e) {
+            System.err.println("Tipo inexistente: " + args[3] + " (valores: SENSOR, DECIDER, ACTUATOR). Ligacao recusada.");
+            return;
+        }
+
+        Irrigation atuador = new Irrigation(area);
+
+        new Thread(() -> {
+            try {
                 Socket socket = new Socket(args[0], porto);
 
                 ObjectOutputStream saida = new ObjectOutputStream(socket.getOutputStream());
+                saida.flush();
+                ObjectInputStream entrada = new ObjectInputStream(socket.getInputStream());
 
-                RegistrationEvent registo = new RegistrationEvent(area, Type.ACTUATOR);
-
+                // Registaindicando a ordem que trata
+                RegistrationEvent registo = new RegistrationEvent(area, tipo, AreaIrrigationOrderEvent.class);
                 saida.writeObject(registo);
                 saida.flush();
 
-                System.out.println("pedido de registo enviado" + registo);
-            }catch(IOException e){
-                System.err.println("nao foi possivel enviar registo" + e.getMessage());
+                System.out.println("Pedido de registo enviado: " + registo);
+
+                while (true) {
+                    Object recebido = entrada.readObject();
+                    if (recebido instanceof Event) {
+                        Event evento = (Event) recebido;
+                        System.out.println("Atuador recebeu ordem: " + evento);
+                        atuador.handle(evento);
+                    }
+                }
+
+            } catch (EOFException e) {
+                System.out.println("Ligacao ao servidor terminada.");
+            } catch (IOException e) {
+                System.err.println("Nao foi possivel manter a ligacao: " + e.getMessage());
+            } catch (ClassNotFoundException e) {
+                System.err.println("Objeto recebido nao reconhecido: " + e.getMessage());
             }
-
-            Irrigation atuador = new Irrigation(area);
-
-            
-            Thread.sleep(2000);
-            atuador.handle(new AreaIrrigationOrderEvent(area, true));
-
-            Thread.sleep(3000);
-            atuador.handle(new AreaIrrigationOrderEvent(area, false));
-        }
+        }).start();
     }
 }
